@@ -131,6 +131,13 @@
     .modal-section:last-of-type { margin-bottom: 0; }
     .modal-section-label { font-size: 0.75rem; color: var(--muted); margin-bottom: 8px; letter-spacing: 0.06em; }
     .modal-close-row { display: flex; justify-content: flex-end; margin-top: 20px; }
+    .backdate-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      border: 1px dashed var(--line); border-radius: 4px;
+      padding: 8px 12px; margin-bottom: 16px; font-size: 0.85rem;
+    }
+    .missed-row { text-align: center; margin: -4px 0 20px; }
+    .missed-row button.link { color: var(--muted); font-size: 0.85rem; }
 
     .lift-toggle-row { display: flex; align-items: center; gap: 12px; }
     .lift-toggle-label { font-size: 0.82rem; }
@@ -439,6 +446,7 @@
   <script type="module">
     import api from './js/api.js';
     import { MUSCLE_TAGS, SPLIT_DAYS, tagsToType, parseType, hasTemplates, buildStructuredExercises } from './js/routines.js';
+    import { addDays } from './js/stats.js';
 
     const app = document.getElementById('app');
     let mode = 'login'; // 'login' | 'signup'
@@ -751,6 +759,11 @@
           <div class="card card-checkin">
             <h2 class="caps">Check in</h2>
 
+            <div class="backdate-banner" id="backdate-banner" style="display:none;">
+              <span>Logging a missed workout for <strong id="backdate-label"></strong></span>
+              <button type="button" class="link" id="backdate-cancel-btn">Cancel</button>
+            </div>
+
             <div class="lift-toggle-row" style="margin-bottom: 20px;">
               <span class="lift-toggle-label" id="lift-label-open">Open Lift</span>
               <button type="button" class="lift-switch" id="lift-switch" role="switch">
@@ -809,6 +822,10 @@
             </div>
             <div id="feed-list"><p class="empty">Loading…</p></div>
           </div>
+
+          <div class="missed-row">
+            <button type="button" class="link" id="log-missed-btn">+ Log a missed workout</button>
+          </div>
         </div>
 
         <div id="tab-chat" style="display:none;">
@@ -842,44 +859,17 @@
           </div>
         </div>
 
-        <div class="modal-backdrop" id="add-workout-backdrop">
+        <div class="modal-backdrop" id="missed-date-backdrop">
           <div class="modal-panel">
-            <h2 class="caps">Add a workout</h2>
-            <div class="modal-section-label caps" id="add-workout-date-label"></div>
-
+            <h2 class="caps">Log a missed workout</h2>
             <div class="modal-section">
-              <div class="modal-section-label caps">Muscle groups</div>
-              <div class="group-row" id="add-workout-group-row"></div>
+              <div class="modal-section-label caps">Which day?</div>
+              <input type="date" id="missed-date-input">
             </div>
-
-            <div class="modal-section">
-              <div class="modal-section-label caps">Notes</div>
-              <textarea id="add-workout-notes" placeholder="Optional" maxlength="1000"></textarea>
-            </div>
-
-            <div class="modal-section">
-              <div class="modal-section-label caps">Duration</div>
-              <div class="duration-inputs">
-                <input type="number" id="add-workout-hours" min="0" max="24" value="0">
-                <span>:</span>
-                <input type="number" id="add-workout-minutes" min="0" max="59" value="0">
-              </div>
-              <div class="duration-labels caps"><span>Hours</span><span>Minutes</span></div>
-            </div>
-
-            <div class="modal-section">
-              <div class="modal-section-label caps">How did it feel?</div>
-              <div class="rating-inputs">
-                <input type="range" id="add-workout-rating" min="1" max="5" step="1" value="3">
-                <span class="rating-value" id="add-workout-rating-value"></span>
-              </div>
-            </div>
-
-            <p class="error" id="add-workout-error"></p>
-
+            <p class="error" id="missed-date-error"></p>
             <div class="modal-close-row" style="justify-content: space-between;">
-              <button type="button" class="link" id="add-workout-cancel-btn">Cancel</button>
-              <button type="button" class="caps" id="add-workout-save-btn" style="width:auto; padding: 8px 18px;">Log workout</button>
+              <button type="button" class="link" id="missed-date-cancel-btn">Cancel</button>
+              <button type="button" class="caps" id="missed-date-continue-btn" style="width:auto; padding: 8px 18px;">Continue</button>
             </div>
           </div>
         </div>
@@ -1249,6 +1239,13 @@
       // ---- check-in form ----
       const groupRow = document.getElementById('group-row');
       const groupRowLabel = document.getElementById('group-row-label');
+      // Set when logging a missed workout: the check-in form posts to this date
+      // instead of today. null = normal check-in for today.
+      let backdateOn = null;
+      function renderGroupRowLabel() {
+        if (backdateOn) groupRowLabel.textContent = '1. What did you hit that day?';
+        else groupRowLabel.textContent = liftMode === 'structured' ? '1. What do you want to hit today?' : '1. What did you hit today?';
+      }
       const STRUCTURED_PICKS = [
         ...SPLIT_DAYS,
         { id: 'cardio-day', label: 'Cardio', tags: ['cardio'] },
@@ -1275,7 +1272,7 @@
         selectedVariant = null;
 
         if (liftMode === 'structured') {
-          groupRowLabel.textContent = '1. What do you want to hit today?';
+          renderGroupRowLabel();
           STRUCTURED_PICKS.forEach((pick) => {
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -1300,7 +1297,7 @@
             groupRow.appendChild(btn);
           });
         } else {
-          groupRowLabel.textContent = '1. What did you hit today?';
+          renderGroupRowLabel();
           MUSCLE_TAGS.forEach((tag) => {
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -1415,10 +1412,11 @@
         const postToCrewId = document.getElementById('post-to-select').value || undefined;
 
         const btn = document.getElementById('log-btn');
+        const loggedFor = backdateOn;
         btn.disabled = true;
         try {
           await api.logWorkout({
-            performedOn: api.today(),
+            performedOn: loggedFor || api.today(),
             type,
             durationMin: hours * 60 + minutes,
             notes,
@@ -1434,14 +1432,57 @@
           document.getElementById('minutes').value = 0;
           ratingInput.value = 3;
           renderRatingValue();
-          logSuccess.textContent = '✓ Workout logged!';
+          logSuccess.textContent = loggedFor ? `✓ Workout logged for ${formatDateLong(loggedFor)}!` : '✓ Workout logged!';
           clearTimeout(logSuccessTimer);
           logSuccessTimer = setTimeout(() => { logSuccess.textContent = ''; }, 5000);
+          if (loggedFor) setBackdate(null); // back to normal check-ins for today
         } catch (err) {
           logError.textContent = err.message;
         } finally {
           btn.disabled = false;
         }
+      });
+
+      // ---- log a missed workout: same check-in form, just a different date ----
+      const logBtn = document.getElementById('log-btn');
+      const backdateBanner = document.getElementById('backdate-banner');
+      function setBackdate(dateStr) {
+        backdateOn = dateStr;
+        backdateBanner.style.display = dateStr ? '' : 'none';
+        document.getElementById('backdate-label').textContent = dateStr ? formatDateLong(dateStr) : '';
+        logBtn.textContent = dateStr ? 'Log missed workout' : 'Log workout';
+        renderGroupRowLabel();
+      }
+      // Called from the home-screen button and from the Calendar tab.
+      function startMissedWorkout(dateStr) {
+        showTab('checkin');
+        setBackdate(dateStr);
+        logError.textContent = '';
+        logSuccess.textContent = '';
+        document.querySelector('#tab-checkin .card-checkin').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      document.getElementById('backdate-cancel-btn').addEventListener('click', () => setBackdate(null));
+
+      const missedDateBackdrop = document.getElementById('missed-date-backdrop');
+      const missedDateInput = document.getElementById('missed-date-input');
+      const missedDateError = document.getElementById('missed-date-error');
+      document.getElementById('log-missed-btn').addEventListener('click', () => {
+        const today = api.today();
+        missedDateInput.max = today;
+        missedDateInput.value = backdateOn || addDays(today, -1);
+        missedDateError.textContent = '';
+        missedDateBackdrop.classList.add('open');
+        try { missedDateInput.showPicker?.(); } catch { /* some browsers only allow it on a direct tap */ }
+      });
+      const closeMissedDate = () => missedDateBackdrop.classList.remove('open');
+      document.getElementById('missed-date-cancel-btn').addEventListener('click', closeMissedDate);
+      missedDateBackdrop.addEventListener('click', (e) => { if (e.target === missedDateBackdrop) closeMissedDate(); });
+      document.getElementById('missed-date-continue-btn').addEventListener('click', () => {
+        const dateStr = missedDateInput.value;
+        if (!dateStr) { missedDateError.textContent = 'Pick a day.'; return; }
+        if (dateStr > api.today()) { missedDateError.textContent = "Can't log a workout for a future day."; return; }
+        closeMissedDate();
+        startMissedWorkout(dateStr === api.today() ? null : dateStr);
       });
 
       // ---- ranking points: 10 per logged workout, 0 for rest, all-time ----
@@ -1849,49 +1890,6 @@
         return `${WEEKDAY_NAMES[dt.getUTCDay()]}, ${MONTH_NAMES[m - 1]} ${d}, ${y}`;
       }
 
-      // Fires onClick on a normal tap/click, onLongPress if held past `delay` ms
-      // without releasing -- used so a calendar day can do two different things.
-      function attachPressHandlers(el, { onClick, onLongPress, delay = 500 }) {
-        let timer = null;
-        let firedLongPress = false;
-        let pressing = false;
-        let startX = 0, startY = 0;
-        const fireLongPress = () => {
-          clearTimeout(timer);
-          if (firedLongPress) return;
-          firedLongPress = true;
-          onLongPress();
-        };
-        const start = (e) => {
-          if (e.button !== undefined && e.button !== 0) return;
-          // Stops the native long-press text-selection/magnifier gesture (mainly iOS
-          // Safari) from firing at the same time as our own long-press detection.
-          e.preventDefault();
-          firedLongPress = false;
-          pressing = true;
-          startX = e.clientX; startY = e.clientY;
-          clearTimeout(timer);
-          timer = setTimeout(fireLongPress, delay);
-        };
-        const cancel = () => { pressing = false; clearTimeout(timer); };
-        // Only a real drag cancels the hold -- a little finger wobble doesn't.
-        const move = (e) => {
-          if (pressing && Math.hypot(e.clientX - startX, e.clientY - startY) > 12) cancel();
-        };
-        const end = (e) => {
-          e.preventDefault();
-          const wasPressing = pressing;
-          cancel();
-          if (wasPressing && !firedLongPress) onClick();
-        };
-        el.addEventListener('pointerdown', start, { passive: false });
-        el.addEventListener('pointermove', move);
-        el.addEventListener('pointerup', end, { passive: false });
-        el.addEventListener('pointercancel', cancel);
-        // Android fires contextmenu on its own long-press (and desktop on right-click):
-        // treat that as our long-press too, in case the browser cancelled the pointer first.
-        el.addEventListener('contextmenu', (e) => { e.preventDefault(); fireLongPress(); });
-      }
 
       async function fetchAllWorkouts(filters = {}) {
         let cursor = null;
@@ -1967,13 +1965,13 @@
           const rows = dayWorkouts.length
             ? dayWorkouts.map((w) => feedRowHtml(w, byId)).join('')
             : '<p class="empty">No check-ins that day.</p>';
-          // A visible button, since long-press alone is unreliable on some phones.
+          // Opens the home-screen check-in form set to this day.
           const hint = dateStr <= api.today()
             ? `<button type="button" class="caps" id="cal-add-missed-btn" style="width:auto; padding: 8px 18px; margin-top: 10px;">+ Add missed workout for ${escapeHtml(formatDateLong(dateStr))}</button>`
             : '';
           calDetailInteractions.teardownAll();
           detailEl.innerHTML = heading + rows + hint;
-          document.getElementById('cal-add-missed-btn')?.addEventListener('click', () => openAddWorkoutModal(dateStr));
+          document.getElementById('cal-add-missed-btn')?.addEventListener('click', () => startMissedWorkout(dateStr === api.today() ? null : dateStr));
           calDetailInteractions.subscribeAll();
         }
 
@@ -1998,13 +1996,7 @@
         [...grid.children].forEach((cell) => {
           if (cell.classList.contains('empty')) return;
           const dateStr = cell.dataset.date;
-          attachPressHandlers(cell, {
-            onClick: () => renderDayDetail(dateStr),
-            onLongPress: () => {
-              if (dateStr > api.today()) { window.alert("Can't log a workout for a future day."); return; }
-              openAddWorkoutModal(dateStr);
-            },
-          });
+          cell.addEventListener('click', () => renderDayDetail(dateStr));
         });
 
         if (calSelectedDate && calSelectedDate >= from && calSelectedDate <= to) {
@@ -2033,98 +2025,6 @@
         calState.month += 1;
         if (calState.month > 11) { calState.month = 0; calState.year += 1; }
         loadCalendarMonth();
-      });
-
-      // ---- add a missed workout (long-press a calendar day) ----
-      const addWorkoutTags = new Set();
-      const addWorkoutBackdrop = document.getElementById('add-workout-backdrop');
-      const addWorkoutGroupRow = document.getElementById('add-workout-group-row');
-      const addWorkoutError = document.getElementById('add-workout-error');
-      const addWorkoutRating = document.getElementById('add-workout-rating');
-      const addWorkoutRatingValue = document.getElementById('add-workout-rating-value');
-      let addWorkoutDate = null;
-      let addWorkoutExtraActivity = '';
-
-      MUSCLE_TAGS.forEach((tag) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'group-btn caps';
-        btn.textContent = tag.label;
-        btn.dataset.tagId = tag.id;
-        btn.addEventListener('click', async () => {
-          if (tag.id === 'extra') {
-            if (addWorkoutTags.has('extra')) {
-              addWorkoutTags.delete('extra');
-              addWorkoutExtraActivity = '';
-            } else {
-              const activity = await promptExtraActivity(addWorkoutExtraActivity);
-              if (!activity) return; // cancelled or left blank
-              addWorkoutExtraActivity = activity;
-              addWorkoutTags.delete('rest');
-              addWorkoutTags.add('extra');
-            }
-          } else if (tag.id === 'rest') {
-            addWorkoutTags.clear();
-            addWorkoutExtraActivity = '';
-            addWorkoutTags.add('rest');
-          } else {
-            addWorkoutTags.delete('rest');
-            if (addWorkoutTags.has(tag.id)) addWorkoutTags.delete(tag.id);
-            else addWorkoutTags.add(tag.id);
-          }
-          [...addWorkoutGroupRow.children].forEach((b) => b.classList.toggle('selected', addWorkoutTags.has(b.dataset.tagId)));
-        });
-        addWorkoutGroupRow.appendChild(btn);
-      });
-
-      function renderAddWorkoutRatingValue() {
-        addWorkoutRatingValue.textContent = `${addWorkoutRating.value} — ${RATING_LABELS[Number(addWorkoutRating.value) - 1]}`;
-      }
-      addWorkoutRating.addEventListener('input', renderAddWorkoutRatingValue);
-
-      function openAddWorkoutModal(dateStr) {
-        addWorkoutDate = dateStr;
-        addWorkoutTags.clear();
-        addWorkoutExtraActivity = '';
-        [...addWorkoutGroupRow.children].forEach((b) => b.classList.remove('selected'));
-        document.getElementById('add-workout-notes').value = '';
-        document.getElementById('add-workout-hours').value = 0;
-        document.getElementById('add-workout-minutes').value = 0;
-        addWorkoutRating.value = 3;
-        renderAddWorkoutRatingValue();
-        addWorkoutError.textContent = '';
-        document.getElementById('add-workout-date-label').textContent = formatDateLong(dateStr);
-        addWorkoutBackdrop.classList.add('open');
-      }
-      function closeAddWorkoutModal() { addWorkoutBackdrop.classList.remove('open'); }
-
-      document.getElementById('add-workout-cancel-btn').addEventListener('click', closeAddWorkoutModal);
-      addWorkoutBackdrop.addEventListener('click', (e) => { if (e.target === addWorkoutBackdrop) closeAddWorkoutModal(); });
-
-      document.getElementById('add-workout-save-btn').addEventListener('click', async () => {
-        addWorkoutError.textContent = '';
-        if (!addWorkoutTags.size) { addWorkoutError.textContent = 'Pick at least one muscle group.'; return; }
-        const hours = Number(document.getElementById('add-workout-hours').value) || 0;
-        const minutes = Number(document.getElementById('add-workout-minutes').value) || 0;
-        const notes = document.getElementById('add-workout-notes').value;
-        const btn = document.getElementById('add-workout-save-btn');
-        btn.disabled = true;
-        try {
-          await api.logWorkout({
-            performedOn: addWorkoutDate,
-            type: buildCheckinType([...addWorkoutTags], addWorkoutExtraActivity),
-            durationMin: hours * 60 + minutes,
-            notes,
-            rating: Number(addWorkoutRating.value),
-            exercises: [],
-          }); // no crewId: post a copy into every crew you're in
-          closeAddWorkoutModal();
-          loadCalendarMonth();
-        } catch (err) {
-          addWorkoutError.textContent = err.message;
-        } finally {
-          btn.disabled = false;
-        }
       });
 
       // ---- monthly weigh-in ----
