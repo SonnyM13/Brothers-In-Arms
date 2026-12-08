@@ -137,6 +137,8 @@
       padding: 8px 12px; margin-bottom: 16px; font-size: 0.85rem;
     }
     .missed-row { text-align: center; margin: -4px 0 20px; }
+    #missed-date-backdrop .modal-panel { max-width: 520px; }
+    .cal-cell.disabled { opacity: 0.35; cursor: default; }
     .missed-row button.link { color: var(--muted); font-size: 0.85rem; }
 
     .lift-toggle-row { display: flex; align-items: center; gap: 12px; }
@@ -446,7 +448,6 @@
   <script type="module">
     import api from './js/api.js';
     import { MUSCLE_TAGS, SPLIT_DAYS, tagsToType, parseType, hasTemplates, buildStructuredExercises } from './js/routines.js';
-    import { addDays } from './js/stats.js';
 
     const app = document.getElementById('app');
     let mode = 'login'; // 'login' | 'signup'
@@ -862,14 +863,18 @@
         <div class="modal-backdrop" id="missed-date-backdrop">
           <div class="modal-panel">
             <h2 class="caps">Log a missed workout</h2>
-            <div class="modal-section">
-              <div class="modal-section-label caps">Which day?</div>
-              <input type="date" id="missed-date-input">
+            <div class="modal-section-label caps">Tap the day you worked out</div>
+            <div class="row" style="margin-bottom: 8px;">
+              <button type="button" class="link" id="missed-cal-prev">&larr; Prev</button>
+              <h2 class="caps" id="missed-cal-title" style="margin:0;"></h2>
+              <button type="button" class="link" id="missed-cal-next">Next &rarr;</button>
             </div>
-            <p class="error" id="missed-date-error"></p>
-            <div class="modal-close-row" style="justify-content: space-between;">
+            <div class="cal-weekdays caps">
+              <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+            </div>
+            <div class="cal-grid" id="missed-cal-grid"></div>
+            <div class="modal-close-row">
               <button type="button" class="link" id="missed-date-cancel-btn">Cancel</button>
-              <button type="button" class="caps" id="missed-date-continue-btn" style="width:auto; padding: 8px 18px;">Continue</button>
             </div>
           </div>
         </div>
@@ -1464,26 +1469,59 @@
       document.getElementById('backdate-cancel-btn').addEventListener('click', () => setBackdate(null));
 
       const missedDateBackdrop = document.getElementById('missed-date-backdrop');
-      const missedDateInput = document.getElementById('missed-date-input');
-      const missedDateError = document.getElementById('missed-date-error');
-      document.getElementById('log-missed-btn').addEventListener('click', () => {
+      // Day picker: the same month calendar as the Calendar tab (people's initials
+      // on each day), any past month, no future days.
+      const missedCalGrid = document.getElementById('missed-cal-grid');
+      const missedCal = { year: 0, month: 0 }; // month: 0-11
+      let missedCalLoadId = 0;
+      async function loadMissedCalMonth() {
+        const { year, month } = missedCal;
         const today = api.today();
-        missedDateInput.max = today;
-        missedDateInput.value = backdateOn || addDays(today, -1);
-        missedDateError.textContent = '';
+        const [ty, tm] = today.split('-').map(Number);
+        const atThisMonth = year > ty || (year === ty && month >= tm - 1);
+        document.getElementById('missed-cal-title').textContent = `${MONTH_NAMES[month]} ${year}`;
+        document.getElementById('missed-cal-next').disabled = atThisMonth;
+        missedCalGrid.innerHTML = '<p class="empty">Loading…</p>';
+
+        const loadId = ++missedCalLoadId; // ignore a slow month that finishes after the user moved on
+        const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+        let workouts = [];
+        try {
+          workouts = await fetchAllWorkouts({ from: `${year}-${pad2(month + 1)}-01`, to: `${year}-${pad2(month + 1)}-${pad2(lastDay)}` });
+        } catch { /* still show the days, just without initials */ }
+        if (loadId !== missedCalLoadId) return;
+
+        missedCalGrid.innerHTML = calendarCellsHtml(year, month, dotsByDate(workouts), { disableAfter: today });
+        [...missedCalGrid.children].forEach((cell) => {
+          if (cell.classList.contains('empty') || cell.classList.contains('disabled')) return;
+          cell.addEventListener('click', () => {
+            const dateStr = cell.dataset.date;
+            closeMissedDate();
+            startMissedWorkout(dateStr === api.today() ? null : dateStr);
+          });
+        });
+      }
+      document.getElementById('missed-cal-prev').addEventListener('click', () => {
+        missedCal.month -= 1;
+        if (missedCal.month < 0) { missedCal.month = 11; missedCal.year -= 1; }
+        loadMissedCalMonth();
+      });
+      document.getElementById('missed-cal-next').addEventListener('click', () => {
+        missedCal.month += 1;
+        if (missedCal.month > 11) { missedCal.month = 0; missedCal.year += 1; }
+        loadMissedCalMonth();
+      });
+
+      document.getElementById('log-missed-btn').addEventListener('click', () => {
+        const [y, m] = (backdateOn || api.today()).split('-').map(Number);
+        missedCal.year = y;
+        missedCal.month = m - 1;
         missedDateBackdrop.classList.add('open');
-        try { missedDateInput.showPicker?.(); } catch { /* some browsers only allow it on a direct tap */ }
+        loadMissedCalMonth();
       });
       const closeMissedDate = () => missedDateBackdrop.classList.remove('open');
       document.getElementById('missed-date-cancel-btn').addEventListener('click', closeMissedDate);
       missedDateBackdrop.addEventListener('click', (e) => { if (e.target === missedDateBackdrop) closeMissedDate(); });
-      document.getElementById('missed-date-continue-btn').addEventListener('click', () => {
-        const dateStr = missedDateInput.value;
-        if (!dateStr) { missedDateError.textContent = 'Pick a day.'; return; }
-        if (dateStr > api.today()) { missedDateError.textContent = "Can't log a workout for a future day."; return; }
-        closeMissedDate();
-        startMissedWorkout(dateStr === api.today() ? null : dateStr);
-      });
 
       // ---- ranking points: 10 per logged workout, 0 for rest, all-time ----
       let rankings = {}; // userId -> points
@@ -1902,6 +1940,45 @@
         return all;
       }
 
+      // One month's grid of day cells, each with a colored initial per person who
+      // worked out that day. byDate: dateStr -> Map(userId -> {name, color}).
+      // Shared by the Calendar tab and the "log a missed workout" day picker.
+      function calendarCellsHtml(year, month, byDate, { disableAfter = null } = {}) {
+        const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+        const firstWeekday = new Date(Date.UTC(year, month, 1)).getUTCDay();
+        const cells = [];
+        for (let i = 0; i < firstWeekday; i++) cells.push('<div class="cal-cell empty"></div>');
+        for (let day = 1; day <= lastDay; day++) {
+          const dateStr = `${year}-${pad2(month + 1)}-${pad2(day)}`;
+          const dots = [...(byDate[dateStr]?.values() ?? [])].map(({ name, color }) => {
+            return `<div class="cal-dot" style="background:${avatarColor(name, color)}">${escapeHtml(firstInitial(name))}</div>`;
+          }).join('');
+          const disabled = disableAfter && dateStr > disableAfter ? ' disabled' : '';
+          cells.push(`
+            <div class="cal-cell${disabled}" data-date="${dateStr}">
+              <div class="cal-daynum">${day}</div>
+              <div class="cal-dots">${dots}</div>
+            </div>
+          `);
+        }
+        return cells.join('');
+      }
+
+      // dateStr -> Map(userId -> {name, color}) for non-rest workouts. Prefers the
+      // workout's own denormalized name/color, since a cross-posting linked-crew
+      // member won't be in this crew's roster.
+      function dotsByDate(workouts) {
+        const byId = Object.fromEntries(members.map((m) => [m.id, m]));
+        const byDate = {};
+        workouts.filter((w) => w.type !== 'rest').forEach((w) => {
+          const dayMap = (byDate[w.performedOn] ??= new Map());
+          if (dayMap.has(w.userId)) return;
+          const person = byId[w.userId];
+          dayMap.set(w.userId, { name: w.displayName || (person ? person.displayName : '?'), color: w.color ?? person?.color });
+        });
+        return byDate;
+      }
+
       async function loadCalendarMonth() {
         const { year, month } = calState;
         document.getElementById('cal-title').textContent = `${MONTH_NAMES[month]} ${year}`;
@@ -1965,32 +2042,12 @@
           const rows = dayWorkouts.length
             ? dayWorkouts.map((w) => feedRowHtml(w, byId)).join('')
             : '<p class="empty">No check-ins that day.</p>';
-          // Opens the home-screen check-in form set to this day.
-          const hint = dateStr <= api.today()
-            ? `<button type="button" class="caps" id="cal-add-missed-btn" style="width:auto; padding: 8px 18px; margin-top: 10px;">+ Add missed workout for ${escapeHtml(formatDateLong(dateStr))}</button>`
-            : '';
           calDetailInteractions.teardownAll();
-          detailEl.innerHTML = heading + rows + hint;
-          document.getElementById('cal-add-missed-btn')?.addEventListener('click', () => startMissedWorkout(dateStr === api.today() ? null : dateStr));
+          detailEl.innerHTML = heading + rows;
           calDetailInteractions.subscribeAll();
         }
 
-        const firstWeekday = new Date(Date.UTC(year, month, 1)).getUTCDay();
-        const cells = [];
-        for (let i = 0; i < firstWeekday; i++) cells.push('<div class="cal-cell empty"></div>');
-        for (let day = 1; day <= lastDay; day++) {
-          const dateStr = `${year}-${pad2(month + 1)}-${pad2(day)}`;
-          const dots = [...(byDate[dateStr]?.values() ?? [])].map(({ name, color }) => {
-            return `<div class="cal-dot" style="background:${avatarColor(name, color)}">${escapeHtml(firstInitial(name))}</div>`;
-          }).join('');
-          cells.push(`
-            <div class="cal-cell" data-date="${dateStr}">
-              <div class="cal-daynum">${day}</div>
-              <div class="cal-dots">${dots}</div>
-            </div>
-          `);
-        }
-        grid.innerHTML = cells.join('');
+        grid.innerHTML = calendarCellsHtml(year, month, byDate);
         document.getElementById('cal-next').disabled = atCompetitionCap();
 
         [...grid.children].forEach((cell) => {
