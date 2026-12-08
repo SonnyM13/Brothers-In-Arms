@@ -1847,25 +1847,43 @@
       function attachPressHandlers(el, { onClick, onLongPress, delay = 500 }) {
         let timer = null;
         let firedLongPress = false;
+        let pressing = false;
+        let startX = 0, startY = 0;
+        const fireLongPress = () => {
+          clearTimeout(timer);
+          if (firedLongPress) return;
+          firedLongPress = true;
+          onLongPress();
+        };
         const start = (e) => {
           if (e.button !== undefined && e.button !== 0) return;
           // Stops the native long-press text-selection/magnifier gesture (mainly iOS
           // Safari) from firing at the same time as our own long-press detection.
           e.preventDefault();
           firedLongPress = false;
-          timer = setTimeout(() => { firedLongPress = true; onLongPress(); }, delay);
+          pressing = true;
+          startX = e.clientX; startY = e.clientY;
+          clearTimeout(timer);
+          timer = setTimeout(fireLongPress, delay);
         };
-        const cancel = () => { clearTimeout(timer); };
+        const cancel = () => { pressing = false; clearTimeout(timer); };
+        // Only a real drag cancels the hold -- a little finger wobble doesn't.
+        const move = (e) => {
+          if (pressing && Math.hypot(e.clientX - startX, e.clientY - startY) > 12) cancel();
+        };
         const end = (e) => {
           e.preventDefault();
-          clearTimeout(timer);
-          if (!firedLongPress) onClick();
+          const wasPressing = pressing;
+          cancel();
+          if (wasPressing && !firedLongPress) onClick();
         };
         el.addEventListener('pointerdown', start, { passive: false });
+        el.addEventListener('pointermove', move);
         el.addEventListener('pointerup', end, { passive: false });
-        el.addEventListener('pointerleave', cancel);
         el.addEventListener('pointercancel', cancel);
-        el.addEventListener('contextmenu', (e) => e.preventDefault());
+        // Android fires contextmenu on its own long-press (and desktop on right-click):
+        // treat that as our long-press too, in case the browser cancelled the pointer first.
+        el.addEventListener('contextmenu', (e) => { e.preventDefault(); fireLongPress(); });
       }
 
       async function fetchAllWorkouts(filters = {}) {
@@ -1942,11 +1960,13 @@
           const rows = dayWorkouts.length
             ? dayWorkouts.map((w) => feedRowHtml(w, byId)).join('')
             : '<p class="empty">No check-ins that day.</p>';
+          // A visible button, since long-press alone is unreliable on some phones.
           const hint = dateStr <= api.today()
-            ? '<div class="cal-day-detail-hint">Press and hold a day to add a missed workout.</div>'
+            ? `<button type="button" class="caps" id="cal-add-missed-btn" style="width:auto; padding: 8px 18px; margin-top: 10px;">+ Add missed workout for ${escapeHtml(formatDateLong(dateStr))}</button>`
             : '';
           calDetailInteractions.teardownAll();
           detailEl.innerHTML = heading + rows + hint;
+          document.getElementById('cal-add-missed-btn')?.addEventListener('click', () => openAddWorkoutModal(dateStr));
           calDetailInteractions.subscribeAll();
         }
 
@@ -2090,7 +2110,7 @@
             notes,
             rating: Number(addWorkoutRating.value),
             exercises: [],
-          }, { crewId: crew.id });
+          }); // no crewId: post a copy into every crew you're in
           closeAddWorkoutModal();
           loadCalendarMonth();
         } catch (err) {
