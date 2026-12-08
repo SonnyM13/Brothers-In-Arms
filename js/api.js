@@ -443,7 +443,16 @@ export const api = {
     const member = await api.me();
     if (!member) throw new Error('Join the crew first');
     const w = v.workout(input);
-    const crewIds = onlyCrewId ? [onlyCrewId] : [member.crewId, ...(await linkedCrewIds(user.uid))];
+    const targetCrewIds = onlyCrewId ? [onlyCrewId] : [member.crewId, ...(await linkedCrewIds(user.uid))];
+    // Block logging the same thing twice on the same day: skip any crew that
+    // already has this exact check-in, and refuse outright if they all do.
+    const sameType = (t) => t.split(',').sort().join(',') === w.type.split(',').sort().join(',');
+    const already = await Promise.all(targetCrewIds.map(async (crewId) => {
+      const snap = await getDocs(feedQuery({ crewId, userId: user.uid, from: w.performedOn, to: w.performedOn, pageSize: 100 }));
+      return snap.docs.some((s) => sameType(s.data().type));
+    }));
+    const crewIds = targetCrewIds.filter((_, i) => !already[i]);
+    if (!crewIds.length) throw new Error("You've already logged this exact workout for that day.");
     const refs = await Promise.all(crewIds.map((crewId) => addDoc(workoutsCol, {
       userId: user.uid,
       crewId,

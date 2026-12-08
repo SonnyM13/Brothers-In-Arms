@@ -799,6 +799,7 @@
               <button class="log-btn caps" id="log-btn">Log workout</button>
             </div>
             <p class="error" id="log-error"></p>
+            <p id="log-success" style="color: #2f7a3e; font-size: 0.82rem; margin: 0;"></p>
           </div>
 
           <div class="card card-feed">
@@ -1397,8 +1398,11 @@
       renderRatingValue();
 
       const logError = document.getElementById('log-error');
+      const logSuccess = document.getElementById('log-success');
+      let logSuccessTimer = null;
       document.getElementById('log-btn').addEventListener('click', async () => {
         logError.textContent = '';
+        logSuccess.textContent = '';
         if (!selectedTags.size) {
           logError.textContent = liftMode === 'structured' ? 'Pick what you want to hit today.' : 'Pick at least one muscle group.';
           return;
@@ -1430,6 +1434,9 @@
           document.getElementById('minutes').value = 0;
           ratingInput.value = 3;
           renderRatingValue();
+          logSuccess.textContent = '✓ Workout logged!';
+          clearTimeout(logSuccessTimer);
+          logSuccessTimer = setTimeout(() => { logSuccess.textContent = ''; }, 5000);
         } catch (err) {
           logError.textContent = err.message;
         } finally {
